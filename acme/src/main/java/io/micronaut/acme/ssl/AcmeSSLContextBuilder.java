@@ -19,6 +19,7 @@ import io.micronaut.acme.events.CertificateEvent;
 import io.micronaut.context.annotation.Replaces;
 import io.micronaut.core.io.ResourceResolver;
 import io.micronaut.http.HttpVersion;
+import io.micronaut.http.netty.NettyTlsUtils;
 import io.micronaut.http.server.HttpServerConfiguration;
 import io.micronaut.http.server.netty.ssl.AbstractServerSslBuilder;
 import io.micronaut.http.server.netty.ssl.CertificateProvidedSslBuilder;
@@ -28,10 +29,13 @@ import io.micronaut.http.ssl.SslConfiguration;
 import io.micronaut.http.ssl.SslConfigurationException;
 import io.micronaut.runtime.event.annotation.EventListener;
 import io.netty.handler.ssl.ApplicationProtocolConfig;
+import io.netty.handler.ssl.ClientAuth;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
+import io.netty.handler.ssl.SslProvider;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
+import org.jspecify.annotations.Nullable;
 import org.shredzone.acme4j.challenge.TlsAlpn01Challenge;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,7 +52,9 @@ import java.util.Optional;
  * <p>
  * The contexts are built by the server's standard SSL builder from the ACME key material, so the
  * {@link ServerSslConfiguration} (protocols, ciphers, client authentication, trust store, SSL provider
- * and, where supported, key exchange groups) applies to them as it does without ACME.
+ * and, where supported, key exchange groups) applies to them as it does without ACME. A configuration
+ * refresh rebuilds the context from the last certificate. The TLS-ALPN-01 validation context only
+ * offers {@code acme-tls/1} and does not request client certificates, which the ACME server does not send.
  */
 @Singleton
 @Replaces(CertificateProvidedSslBuilder.class)
@@ -62,6 +68,8 @@ public class AcmeSSLContextBuilder implements ServerSslBuilder {
     private final ServerSslConfiguration ssl;
     private final ResourceResolver resourceResolver;
     private final HttpServerConfiguration httpServerConfiguration;
+    @Nullable
+    private CertificateEvent lastCertificate;
 
     /**
      * @param ssl The SSL configuration
@@ -93,16 +101,38 @@ public class AcmeSSLContextBuilder implements ServerSslBuilder {
      * @param certificateEvent {@link CertificateEvent}
      */
     @EventListener
-    void onNewCertificate(CertificateEvent certificateEvent) {
+    synchronized void onNewCertificate(CertificateEvent certificateEvent) {
         try {
-            SslContext sslContext = buildContext(certificateEvent);
-            delegatedSslContext.setNewSslContext(sslContext);
+            delegatedSslContext.setNewSslContext(buildContext(certificateEvent));
+            lastCertificate = certificateEvent;
             if (LOG.isDebugEnabled()) {
                 LOG.debug("New certificate received and replaced the proxied SSL context");
             }
         } catch (RuntimeException e) {
+            if (!delegatedSslContext.hasSslContext()) {
+                // nothing to serve: fail like the server does for an invalid SSL configuration without ACME
+                throw e;
+            }
             if (LOG.isErrorEnabled()) {
-                LOG.error("Failed to build the SSL context", e);
+                LOG.error("Failed to build the SSL context, keeping the previous one", e);
+            }
+        }
+    }
+
+    /**
+     * Rebuild the context from the last certificate, applying the current configuration. The server
+     * calls {@link #build()} again for a configuration refresh.
+     */
+    private synchronized void rebuild() {
+        CertificateEvent certificate = lastCertificate;
+        if (certificate == null) {
+            return;
+        }
+        try {
+            delegatedSslContext.setNewSslContext(buildContext(certificate));
+        } catch (RuntimeException e) {
+            if (LOG.isErrorEnabled()) {
+                LOG.error("Failed to rebuild the SSL context for the refreshed configuration, keeping the previous one", e);
             }
         }
     }
@@ -130,12 +160,15 @@ public class AcmeSSLContextBuilder implements ServerSslBuilder {
     }
 
     /**
-     * Generates an SslContext that has an already expired self signed cert that should be replaced almost immediately by the ACME server once it is downloaded.
+     * The context that serves the current ACME certificate, replaced on each {@link CertificateEvent}.
+     * The server calls this when its listeners start or are refreshed, so the context is rebuilt
+     * from the last certificate here to apply a changed configuration.
      *
      * @return Optional SslContext
      */
     @Override
     public Optional<SslContext> build() {
+        rebuild();
         return Optional.of(delegatedSslContext);
     }
 
@@ -175,7 +208,14 @@ public class AcmeSSLContextBuilder implements ServerSslBuilder {
 
         @Override
         protected void processBuilder(SslContextBuilder sslBuilder, SslConfiguration ssl, HttpVersion httpVersion) {
+            if (NettyTlsUtils.useOpenssl(ssl)) {
+                // the reference counted engine core selects needs an explicit release, which a replaced
+                // context does not get from DelegatedSslContext; this engine is released when collected
+                sslBuilder.sslProvider(SslProvider.OPENSSL);
+            }
             if (validation) {
+                // the ACME server does not present a client certificate
+                sslBuilder.clientAuth(ClientAuth.NONE);
                 // the validation certificate is only for the ACME server, replacing the HTTP protocols
                 sslBuilder.applicationProtocolConfig(new ApplicationProtocolConfig(
                     ApplicationProtocolConfig.Protocol.ALPN,

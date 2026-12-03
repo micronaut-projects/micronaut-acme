@@ -1,6 +1,7 @@
 package io.micronaut.acme.ssl
 
 import io.micronaut.acme.AcmeBaseSpec
+import io.netty.handler.ssl.OpenSsl
 import spock.lang.IgnoreIf
 import spock.lang.Stepwise
 import spock.util.concurrent.PollingConditions
@@ -19,6 +20,7 @@ import java.security.cert.X509Certificate
 abstract class AcmeKeyExchangeGroupsSpec extends AcmeBaseSpec {
 
     static final String PQC_GROUP = "X25519MLKEM768"
+    static final String REASON = "Needs key exchange group support in Micronaut Core, X25519MLKEM768 in the JDK, and the engine under test"
 
     static boolean supported() {
         try {
@@ -32,6 +34,10 @@ abstract class AcmeKeyExchangeGroupsSpec extends AcmeBaseSpec {
 
     abstract boolean openssl()
 
+    static boolean supported(boolean openssl) {
+        supported() && (!openssl || OpenSsl.isAvailable())
+    }
+
     Map<String, Object> getConfiguration() {
         super.getConfiguration() << [
                 "acme.domains"                           : EXPECTED_DOMAIN,
@@ -41,7 +47,6 @@ abstract class AcmeKeyExchangeGroupsSpec extends AcmeBaseSpec {
         ]
     }
 
-    @IgnoreIf(reason = "Needs key exchange group support in Micronaut Core and X25519MLKEM768 in the JDK", value = { !AcmeKeyExchangeGroupsSpec.supported() })
     def "a post-quantum client gets the ACME certificate"() {
         expect:
         new PollingConditions(timeout: 30).eventually {
@@ -50,7 +55,6 @@ abstract class AcmeKeyExchangeGroupsSpec extends AcmeBaseSpec {
         }
     }
 
-    @IgnoreIf(reason = "Needs key exchange group support in Micronaut Core and X25519MLKEM768 in the JDK", value = { !AcmeKeyExchangeGroupsSpec.supported() })
     def "a classical-only client is rejected"() {
         when:
         TlsProbe.handshake(EXPECTED_DOMAIN, expectedSecurePort, ["TLSv1.3"], null, ["x25519", "secp256r1", "secp384r1"])
@@ -59,6 +63,7 @@ abstract class AcmeKeyExchangeGroupsSpec extends AcmeBaseSpec {
         thrown(SSLException)
     }
 
+    @IgnoreIf(reason = REASON, value = { !AcmeKeyExchangeGroupsSpec.supported(false) })
     static class Jdk extends AcmeKeyExchangeGroupsSpec {
         @Override
         boolean openssl() {
@@ -66,7 +71,8 @@ abstract class AcmeKeyExchangeGroupsSpec extends AcmeBaseSpec {
         }
     }
 
-    static class OpenSsl extends AcmeKeyExchangeGroupsSpec {
+    @IgnoreIf(reason = REASON, value = { !AcmeKeyExchangeGroupsSpec.supported(true) })
+    static class OpenSslEngine extends AcmeKeyExchangeGroupsSpec {
         @Override
         boolean openssl() {
             true

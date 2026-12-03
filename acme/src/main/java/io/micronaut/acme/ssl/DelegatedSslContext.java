@@ -48,6 +48,13 @@ public class DelegatedSslContext extends SslContext {
         this.ctx = sslContext;
     }
 
+    /**
+     * @return Whether a context to delegate to has been set
+     */
+    final boolean hasSslContext() {
+        return ctx != null;
+    }
+
     @Override
     public final boolean isClient() {
         return ctx.isClient();
