@@ -1,0 +1,75 @@
+package io.micronaut.acme.ssl
+
+import io.micronaut.acme.AcmeBaseSpec
+import spock.lang.IgnoreIf
+import spock.lang.Stepwise
+import spock.util.concurrent.PollingConditions
+
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLSession
+import java.security.cert.X509Certificate
+
+/**
+ * The configured key exchange groups apply to the context serving the ACME certificate. Key
+ * exchange groups are configurable from Micronaut Core 5.3, and the probing client needs a JDK
+ * that supports the post-quantum hybrid group.
+ */
+@Stepwise
+abstract class AcmeKeyExchangeGroupsSpec extends AcmeBaseSpec {
+
+    static final String PQC_GROUP = "X25519MLKEM768"
+
+    static boolean supported() {
+        try {
+            Class.forName("io.micronaut.http.ssl.KeyExchangeGroups")
+            def parameters = SSLContext.getDefault().supportedSSLParameters
+            return parameters.respondsTo("getNamedGroups") && parameters.namedGroups.any { it.equalsIgnoreCase(PQC_GROUP) }
+        } catch (ClassNotFoundException ignored) {
+            return false
+        }
+    }
+
+    abstract boolean openssl()
+
+    Map<String, Object> getConfiguration() {
+        super.getConfiguration() << [
+                "acme.domains"                           : EXPECTED_DOMAIN,
+                "micronaut.ssl.prefer-openssl"           : openssl(),
+                "micronaut.server.ssl.protocols"         : ["TLSv1.3"],
+                "micronaut.server.ssl.key-exchange-groups": [PQC_GROUP],
+        ]
+    }
+
+    @IgnoreIf(reason = "Needs key exchange group support in Micronaut Core and X25519MLKEM768 in the JDK", value = { !AcmeKeyExchangeGroupsSpec.supported() })
+    def "a post-quantum client gets the ACME certificate"() {
+        expect:
+        new PollingConditions(timeout: 30).eventually {
+            SSLSession session = TlsProbe.handshake(EXPECTED_DOMAIN, expectedSecurePort, ["TLSv1.3"], null, [PQC_GROUP])
+            ((X509Certificate) session.peerCertificates[0]).issuerX500Principal.name.contains("Pebble Intermediate CA")
+        }
+    }
+
+    @IgnoreIf(reason = "Needs key exchange group support in Micronaut Core and X25519MLKEM768 in the JDK", value = { !AcmeKeyExchangeGroupsSpec.supported() })
+    def "a classical-only client is rejected"() {
+        when:
+        TlsProbe.handshake(EXPECTED_DOMAIN, expectedSecurePort, ["TLSv1.3"], null, ["x25519", "secp256r1", "secp384r1"])
+
+        then:
+        thrown(SSLException)
+    }
+
+    static class Jdk extends AcmeKeyExchangeGroupsSpec {
+        @Override
+        boolean openssl() {
+            false
+        }
+    }
+
+    static class OpenSsl extends AcmeKeyExchangeGroupsSpec {
+        @Override
+        boolean openssl() {
+            true
+        }
+    }
+}

@@ -28,7 +28,7 @@ import java.util.List;
  */
 public class DelegatedSslContext extends SslContext {
 
-    private SslContext ctx;
+    private volatile SslContext ctx;
 
     /**
      * Creates a new DelegatedSslContext with the SslContext to be delegated to.
