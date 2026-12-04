@@ -69,3 +69,13 @@ acme:
 <17> Number of days before the process will start to try to refresh the certificate from the ACME provider. Default is `30 days`
 <18> The challenge type you would like to use. Default is `tls`. Possible options : http, tls, dns
 <19> Sets the connection/read timeout when making http calls to the ACME server. Default comes from here https://shredzone.org/maven/acme4j/acme4j-client/apidocs/src-html/org/shredzone/acme4j/connector/NetworkSettings.html#line.61
+
+=== Server SSL configuration
+
+The certificate obtained through ACME is served with the server's SSL configuration under `micronaut.server.ssl` (and the `micronaut.ssl` defaults), as a certificate from a key store is: the configured `protocols`, `ciphers`, `client-authentication` and `trust-store` apply, as do `key-exchange-groups` and `pqc-policy` with Micronaut Core 5.3 or above. A refresh of these settings applies them to the ACME certificate.
+
+NOTE: Before micronaut-acme 6.2.0 these settings did not apply to ACME certificates. A server that configures them now enforces them: for example, clients without a client certificate are rejected when `client-authentication` is `need`.
+
+The key store settings (`key-store`, `key`) are not used: the key is the configured `acme.domain-key` and the certificate is the one obtained through ACME. Do not set `key-name`, `trust-name`, `ssl-context` or `context-name`: the server then uses that source instead of the ACME certificate.
+
+The certificate of a TLS-ALPN-01 challenge is not served with this configuration, since the ACME server neither presents a client certificate nor needs the application's TLS policy. Connections with that certificate only offer the `acme-tls/1` protocol and are closed once the handshake completes, so they never reach the application.

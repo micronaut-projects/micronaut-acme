@@ -23,6 +23,7 @@ import io.micronaut.context.event.ApplicationEventPublisher;
 import org.jspecify.annotations.NonNull;
 import io.micronaut.core.io.IOUtils;
 import io.micronaut.core.io.ResourceResolver;
+import io.micronaut.http.ssl.SslConfigurationException;
 import io.micronaut.scheduling.TaskScheduler;
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
@@ -390,6 +391,10 @@ public class AcmeService {
             }
             Thread.currentThread().interrupt();
         } catch (ExecutionException e) {
+            if (e.getCause() instanceof SslConfigurationException sslConfigurationException) {
+                // the server cannot serve the certificate, see AcmeSSLContextBuilder
+                throw sslConfigurationException;
+            }
             if (LOG.isErrorEnabled()) {
                 LOG.error("ACME certificate order poll threw an error", e);
             }
