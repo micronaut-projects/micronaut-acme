@@ -3,5 +3,10 @@
     "type": "io.micronaut.acme.events.CertificateEvent",
     "member": "Constructor io.micronaut.acme.events.CertificateEvent(java.security.cert.X509Certificate,java.security.KeyPair,boolean)",
     "reason": "Removed deprecated constructor for Micronaut 4"
+  },
+  {
+    "type": "io.micronaut.acme.ssl.$AcmeSSLContextBuilder$Definition",
+    "member": "Method io.micronaut.acme.ssl.$AcmeSSLContextBuilder$Definition.isCandidateBean(io.micronaut.core.type.Argument)",
+    "reason": "Generated bean definition: AcmeSSLContextBuilder now also listens for refresh events"
   }
 ]

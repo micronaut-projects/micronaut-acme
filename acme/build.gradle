@@ -1,3 +1,5 @@
+import org.apache.tools.ant.taskdefs.condition.Os
+
 plugins {
     id "io.micronaut.build.internal.acme-module"
 }
@@ -17,6 +19,18 @@ dependencies {
     testImplementation libs.groovy.json
     testImplementation libs.groovy.dateutil
     testImplementation mn.micronaut.http.client
+    // the platform natives, so that the tests also run the OpenSSL engine
+    testRuntimeOnly(libs.netty.tcnative.boringssl.static) {
+        artifact {
+            if (Os.isFamily(Os.FAMILY_MAC)) {
+                classifier = Os.isArch("aarch64") ? "osx-aarch_64" : "osx-x86_64"
+            } else if (Os.isFamily(Os.FAMILY_WINDOWS)) {
+                classifier = "windows-x86_64"
+            } else {
+                classifier = Os.isArch("aarch64") ? "linux-aarch_64" : "linux-x86_64"
+            }
+        }
+    }
     constraints {
         // Force Bouncy Castle >= 1.84 to fix GHSA-wg6q-6289-32hp and GHSA-c3fc-8qff-9hwx
         implementation(libs.bouncycastle.bcpkix)
