@@ -16,76 +16,213 @@
 package io.micronaut.acme.ssl;
 
 import io.netty.buffer.ByteBufAllocator;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.ssl.ApplicationProtocolNegotiator;
 import io.netty.handler.ssl.SslContext;
+import io.netty.handler.ssl.SslHandler;
+import io.netty.handler.ssl.SslHandshakeCompletionEvent;
+import io.netty.util.ReferenceCountUtil;
+import org.jspecify.annotations.Nullable;
 
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLSessionContext;
 import java.util.List;
+import java.util.concurrent.Executor;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * Allows for netty SslContext to be delegated to another as well as switched out at runtime.
+ * <p>
+ * A TLS-ALPN-01 validation context only completes handshakes: a connection made with it is closed
+ * once the handshake completes, before any application data reaches the server.
  */
 public class DelegatedSslContext extends SslContext {
 
-    private SslContext ctx;
+    /**
+     * Engines and handlers are created under the read lock, and contexts are replaced and released
+     * under the write lock, so that a released context never creates an engine.
+     */
+    private final ReadWriteLock lock = new ReentrantReadWriteLock();
+    @Nullable
+    private volatile SslContext ctx; // NOSONAR java:S3077 only the reference is published, the context is thread safe
+    private volatile boolean validation;
 
     /**
      * Creates a new DelegatedSslContext with the SslContext to be delegated to.
      *
      * @param ctx {@link SslContext}
      */
-    DelegatedSslContext(SslContext ctx) {
+    DelegatedSslContext(@Nullable SslContext ctx) {
         this.ctx = ctx;
     }
 
     /**
-     * Overrides the existing delegated SslContext with the one passed.
+     * Replace the context to delegate to.
      *
-     * @param sslContext {@link SslContext}
+     * @param sslContext The new context, or {@code null} for none
+     * @param validation Whether the new context serves a TLS-ALPN-01 validation certificate
+     * @param release    Contexts to release once no engine can be created from them anymore
      */
-    final void setNewSslContext(SslContext sslContext) {
-        this.ctx = sslContext;
+    final void replace(@Nullable SslContext sslContext, boolean validation, @Nullable SslContext... release) {
+        lock.writeLock().lock();
+        try {
+            this.ctx = sslContext;
+            this.validation = validation;
+            for (SslContext context : release) {
+                if (context != null && context != sslContext) {
+                    ReferenceCountUtil.release(context);
+                }
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * @return Whether a context to delegate to has been set
+     */
+    final boolean hasSslContext() {
+        return ctx != null;
+    }
+
+    private SslContext current() {
+        SslContext context = ctx;
+        if (context == null) {
+            throw new IllegalStateException("No ACME certificate is available yet");
+        }
+        return context;
     }
 
     @Override
     public final boolean isClient() {
-        return ctx.isClient();
+        return current().isClient();
     }
 
     @Override
     public final List<String> cipherSuites() {
-        return ctx.cipherSuites();
+        return current().cipherSuites();
     }
 
     @Override
     public final long sessionCacheSize() {
-        return ctx.sessionCacheSize();
+        return current().sessionCacheSize();
     }
 
     @Override
     public final long sessionTimeout() {
-        return ctx.sessionTimeout();
+        return current().sessionTimeout();
     }
 
     @Override
     public final ApplicationProtocolNegotiator applicationProtocolNegotiator() {
-        return ctx.applicationProtocolNegotiator();
+        return current().applicationProtocolNegotiator();
     }
 
     @Override
     public final SSLEngine newEngine(ByteBufAllocator alloc) {
-        return ctx.newEngine(alloc);
+        lock.readLock().lock();
+        try {
+            return current().newEngine(alloc);
+        } finally {
+            lock.readLock().unlock();
+        }
     }
 
     @Override
     public final SSLEngine newEngine(ByteBufAllocator alloc, String peerHost, int peerPort) {
-        return ctx.newEngine(alloc, peerHost, peerPort);
+        lock.readLock().lock();
+        try {
+            return current().newEngine(alloc, peerHost, peerPort);
+        } finally {
+            lock.readLock().unlock();
+        }
     }
 
     @Override
     public final SSLSessionContext sessionContext() {
-        return ctx.sessionContext();
+        return current().sessionContext();
     }
 
+    @Override
+    protected final SslHandler newHandler(ByteBufAllocator alloc, boolean startTls) {
+        return handler(alloc, null, -1, startTls, null);
+    }
+
+    @Override
+    protected final SslHandler newHandler(ByteBufAllocator alloc, boolean startTls, Executor executor) {
+        return handler(alloc, null, -1, startTls, executor);
+    }
+
+    @Override
+    protected final SslHandler newHandler(ByteBufAllocator alloc, String peerHost, int peerPort, boolean startTls) {
+        return handler(alloc, peerHost, peerPort, startTls, null);
+    }
+
+    @Override
+    protected final SslHandler newHandler(ByteBufAllocator alloc, String peerHost, int peerPort, boolean startTls, Executor executor) {
+        return handler(alloc, peerHost, peerPort, startTls, executor);
+    }
+
+    private SslHandler handler(ByteBufAllocator alloc, @Nullable String peerHost, int peerPort, boolean startTls, @Nullable Executor executor) {
+        lock.readLock().lock();
+        try {
+            SslContext context = current();
+            if (validation || startTls) {
+                SSLEngine engine = peerHost == null ? context.newEngine(alloc) : context.newEngine(alloc, peerHost, peerPort);
+                if (validation) {
+                    return executor == null ? new ValidationSslHandler(engine, startTls) : new ValidationSslHandler(engine, startTls, executor);
+                }
+                return executor == null ? new SslHandler(engine, true) : new SslHandler(engine, true, executor);
+            }
+            // the context's own handler, e.g. without the JDK compatibility mode of OpenSSL engines
+            if (peerHost == null) {
+                return executor == null ? context.newHandler(alloc) : context.newHandler(alloc, executor);
+            }
+            return executor == null ? context.newHandler(alloc, peerHost, peerPort) : context.newHandler(alloc, peerHost, peerPort, executor);
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * The handler of a validation connection, which closes the connection after the handshake.
+     */
+    private static final class ValidationSslHandler extends SslHandler {
+        ValidationSslHandler(SSLEngine engine, boolean startTls) {
+            super(engine, startTls);
+        }
+
+        ValidationSslHandler(SSLEngine engine, boolean startTls, Executor executor) {
+            super(engine, startTls, executor);
+        }
+
+        @Override
+        public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
+            super.handlerAdded(ctx);
+            // directly after this handler, before the handlers the server adds for HTTP
+            ctx.pipeline().addAfter(ctx.name(), null, new HandshakeOnlyHandler());
+        }
+    }
+
+    /**
+     * Closes the connection once the handshake completes and drops any application data, so that a
+     * validation connection never reaches the server's HTTP handling (RFC 8737).
+     */
+    private static final class HandshakeOnlyHandler extends ChannelInboundHandlerAdapter {
+        @Override
+        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+            if (evt instanceof SslHandshakeCompletionEvent) {
+                ctx.close();
+            } else {
+                super.userEventTriggered(ctx, evt);
+            }
+        }
+
+        @Override
+        public void channelRead(ChannelHandlerContext ctx, Object msg) {
+            ReferenceCountUtil.release(msg);
+        }
+    }
 }
