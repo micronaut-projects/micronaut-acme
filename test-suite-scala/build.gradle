@@ -1,0 +1,29 @@
+plugins {
+    id 'java-library'
+    id 'scala'
+    id 'io.micronaut.build.internal.acme-tests'
+}
+
+def scalaVersion = libs.versions.scala.get()
+
+// The examples of the guide, in Scala.
+dependencies {
+    // The compiler plugin does the work of the annotation processor. It is published once per full Scala version.
+    scalaCompilerPlugins "io.micronaut.scala:micronaut-inject-scala_${scalaVersion}:${libs.versions.micronaut.scala.get()}"
+
+    testImplementation libs.scala3.library
+    testRuntimeOnly libs.micronaut.runtime.scala
+
+    testImplementation project(":micronaut-acme")
+    testImplementation mnTest.micronaut.test.junit5
+
+    testRuntimeOnly mnTest.junit.jupiter.engine
+    testRuntimeOnly mnTest.junit.platform.launcher
+    testRuntimeOnly mnLogging.logback.classic
+}
+
+tasks.withType(ScalaCompile).configureEach {
+    // Without this Gradle asks for Java 8 bytecode, which Scala 3.9 rejects
+    scalaCompileOptions.additionalParameters.add('-release:25')
+    scalaCompileOptions.forkOptions.jvmArgs.add('--add-modules=java.compiler')
+}

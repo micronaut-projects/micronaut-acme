@@ -18,6 +18,7 @@ include "test-suite"
 include "test-suite-kotlin"
 include "test-suite-groovy"
 include "test-suite-python"
+include "test-suite-scala"
 
 [
         "hello-world-acme"
