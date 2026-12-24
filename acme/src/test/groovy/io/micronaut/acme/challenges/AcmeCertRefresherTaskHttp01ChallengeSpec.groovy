@@ -22,7 +22,9 @@ class AcmeCertRefresherTaskHttp01ChallengeSpec extends AcmeBaseSpec {
                 "acme.domains": EXPECTED_ACME_DOMAIN,
                 "acme.challenge-type" : "http",
                 "micronaut.server.dualProtocol": true,
-                "micronaut.server.port" : expectedHttpPort
+                "micronaut.server.port" : expectedHttpPort,
+                // the server is bound to localhost, and Pebble calls it by this name
+                "micronaut.server.allowed-hosts-on-loopback": [EXPECTED_ACME_DOMAIN]
         ]
     }
 
