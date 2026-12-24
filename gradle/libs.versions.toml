@@ -6,6 +6,9 @@ micronaut-serde = "3.2.6"
 micronaut-validation = "5.2.1"
 micronaut-gradle-plugin = "5.0.2"
 bouncycastle = "1.87"
+micronaut-scala = "1.0.0-M3"
+# The compiler plugin of Micronaut Scala is published once per Scala version, so this must be a version it supports
+scala = "3.9.0"
 
 [libraries]
 # Core
@@ -25,3 +28,5 @@ groovy-json = { module = 'org.apache.groovy:groovy-json' }
 groovy-dateutil = { module = 'org.apache.groovy:groovy-dateutil' }
 gradle-micronaut = { module = "io.micronaut.gradle:micronaut-gradle-plugin", version.ref = "micronaut-gradle-plugin" }
 testcontainers = { module = "org.testcontainers:testcontainers" }
+micronaut-runtime-scala = { module = "io.micronaut.scala:micronaut-runtime-scala", version.ref = "micronaut-scala" }
+scala3-library = { module = "org.scala-lang:scala3-library_3", version.ref = "scala" }
